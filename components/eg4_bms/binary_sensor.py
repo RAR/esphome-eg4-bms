@@ -8,6 +8,7 @@ DEPENDENCIES = ["eg4_bms"]
 
 CONF_ONLINE_STATUS = "online_status"
 CONF_HEATING = "heating"
+CONF_BALANCING = "balancing"
 CONF_CHARGING = "charging"
 CONF_DISCHARGING = "discharging"
 
@@ -15,6 +16,7 @@ CONFIG_SCHEMA = EG4_BMS_COMPONENT_SCHEMA.extend(
     {
         cv.Optional(CONF_ONLINE_STATUS): binary_sensor.binary_sensor_schema(),
         cv.Optional(CONF_HEATING): binary_sensor.binary_sensor_schema(),
+        cv.Optional(CONF_BALANCING): binary_sensor.binary_sensor_schema(),
         cv.Optional(CONF_CHARGING): binary_sensor.binary_sensor_schema(),
         cv.Optional(CONF_DISCHARGING): binary_sensor.binary_sensor_schema(),
     }
@@ -31,6 +33,10 @@ async def to_code(config):
     if CONF_HEATING in config:
         sens = await binary_sensor.new_binary_sensor(config[CONF_HEATING])
         cg.add(hub.set_heating_binary_sensor(sens))
+
+    if CONF_BALANCING in config:
+        sens = await binary_sensor.new_binary_sensor(config[CONF_BALANCING])
+        cg.add(hub.set_balancing_binary_sensor(sens))
 
     if CONF_CHARGING in config:
         sens = await binary_sensor.new_binary_sensor(config[CONF_CHARGING])

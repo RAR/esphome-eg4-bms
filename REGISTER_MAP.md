@@ -2,8 +2,39 @@
 
 ## Known Register Blocks
 
-### Real-time Data Registers (0x0000 - 0x0026)
-Currently implemented - see `eg4_bms.cpp` for details.
+### Real-time Data Registers (0x0000 - 0x002C)
+
+From the official EG4-LL Modbus protocol V01.06 (`docs/`), confirmed against a
+capture of the link master's `0x00` x45 poll.
+
+| Register | Content | Unit / format |
+|----------|---------|---------------|
+| 0x0000 | Pack voltage | 10 mV |
+| 0x0001 | Current | 10 mA, signed, + = charge |
+| 0x0002-0x0011 | Cell 1-16 voltage | mV |
+| 0x0012 | PCB temperature | °C, signed |
+| 0x0013 | Average temperature | °C, signed |
+| 0x0014 | Max temperature | °C, signed |
+| 0x0015 | Remaining capacity | Ah |
+| 0x0016 | Max charge current | A; the live limit, which halves at 95 % SOC and above |
+| 0x0017 | SOH | % |
+| 0x0018 | SOC | % |
+| 0x0019 | Status | low byte bits: 0x01 charging, 0x02 discharging, 0x04 protect, 0x08 charge limit; bit 15 heater on |
+| 0x001A | Warning bits | |
+| 0x001B | Protection bits | |
+| 0x001C | Error bits | |
+| 0x001D-0x001E | Cycle count | ULONG, high word first |
+| 0x001F-0x0020 | Full charge capacity | ULONG, mA·s (0x3C14DC00 = 280 Ah) |
+| 0x0021-0x0023 | Temperature sensors 1-6 | 1 byte each, signed °C, high byte first |
+| 0x0024 | Cell count | |
+| 0x0025 | Design capacity | 0.1 Ah |
+| 0x0026 | Cell balancing bitmap | bit n = cell n+1 |
+| 0x0027 | Max discharge current | A; not in the protocol document, inferred (reads 200 on every pack seen) |
+| 0x0028-0x002C | Unknown | constant masks (7, 0x0FFF, 0x07FF, 0x0F, ...); not decoded |
+
+On Z02T13 the link master reads `0x00` x54. Registers `0x2D`-`0x35` of that
+block are not the parameter block: `0x0441` or `0xFFFF`, then `0xFFFF`, then
+`0x0D02`. Only `0x00`-`0x2C` are decoded.
 
 ### Configuration/Threshold Registers (0x002D - 0x0087)
 
@@ -131,6 +162,11 @@ Values ranging from 30-160, possibly temperature thresholds or other limits.
 - **0x0069-0x0073** (105-115): Model Name (22 bytes ASCII) - "ZTR-16S200A-10KW-STD2"
 - **0x0075-0x0077** (117-119): Firmware Version (6 bytes ASCII) - "S02T11"
 - **0x0078-0x007F** (120-127): Serial Number (16 bytes ASCII) - "2309876543210987"
+
+On the link bus and RS485 port of Z02T13 packs (read 2026-11-28) this text is
+mostly gone: `0x69`-`0x74` read zero, `0x75`-`0x77` hold "Z02T13", and `0x78`
+holds the revision letter plus `0x04` on Z02T13A packs (`0x4104`) or `0xFFFF`.
+There is no serial number, and the `0x2D` block has no clock or thresholds.
 
 ## Sample Request/Response
 
