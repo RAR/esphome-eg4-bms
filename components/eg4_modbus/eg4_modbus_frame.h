@@ -379,5 +379,75 @@ class RequestTracker {
   uint32_t seq_{0};
 };
 
+// Modbus TCP (MBAP) framing, for gateways that speak Modbus TCP on the network
+// side and RTU on the bus: transaction id (echoed), protocol id 0, length of
+// what follows, unit id (the slave address), then the PDU. No CRC.
+constexpr size_t MBAP_HEADER_SIZE = 7;
+// Largest PDU Modbus allows (function + 252 data bytes).
+constexpr size_t MBAP_MAX_PDU = 253;
+
+// Wraps a request (an RTU frame without its CRC: address, function, data) in
+// an MBAP header. Returns the bytes written to out, which must hold
+// MBAP_HEADER_SIZE - 1 + rtu_len bytes.
+inline size_t mbap_wrap(uint16_t transaction_id, const uint8_t *rtu, size_t rtu_len, uint8_t *out) {
+  const size_t length = rtu_len;  // unit id + PDU
+  out[0] = transaction_id >> 8;
+  out[1] = transaction_id & 0xFF;
+  out[2] = 0;
+  out[3] = 0;
+  out[4] = length >> 8;
+  out[5] = length & 0xFF;
+  std::memcpy(out + 6, rtu, rtu_len);
+  return 6 + rtu_len;
+}
+
+// Splits a Modbus TCP byte stream into replies and turns each into the RTU
+// frame the bus carried (address, PDU, CRC), so the RTU parser and the bus
+// rules apply unchanged. A header with a protocol id other than 0 or an
+// impossible length is skipped a byte at a time until the stream lines up.
+class MbapSplitter {
+ public:
+  void push(const uint8_t *data, size_t len) {
+    // A stream that never lines up must not grow without bound.
+    if (this->buf_.size() + len > MAX_BUFFERED) {
+      this->dropped_ += this->buf_.size();
+      this->buf_.clear();
+    }
+    this->buf_.insert(this->buf_.end(), data, data + len);
+  }
+  size_t buffered() const { return this->buf_.size(); }
+  void clear() { this->buf_.clear(); }
+  uint32_t dropped_bytes() const { return this->dropped_; }
+
+  // Next complete reply: its transaction id and the equivalent RTU frame.
+  bool next(uint16_t *transaction_id, std::vector<uint8_t> &rtu) {
+    while (this->buf_.size() >= MBAP_HEADER_SIZE) {
+      const uint8_t *b = this->buf_.data();
+      const uint16_t protocol = (b[2] << 8) | b[3];
+      const size_t length = (b[4] << 8) | b[5];  // unit id + PDU
+      if (protocol != 0 || length < 2 || length > 1 + MBAP_MAX_PDU) {
+        this->buf_.erase(this->buf_.begin());
+        this->dropped_++;
+        continue;
+      }
+      if (this->buf_.size() < 6 + length)
+        return false;
+      *transaction_id = (b[0] << 8) | b[1];
+      rtu.assign(b + 6, b + 6 + length);
+      const uint16_t crc = crc16_modbus(rtu.data(), static_cast<uint16_t>(rtu.size()));
+      rtu.push_back(crc & 0xFF);
+      rtu.push_back(crc >> 8);
+      this->buf_.erase(this->buf_.begin(), this->buf_.begin() + 6 + length);
+      return true;
+    }
+    return false;
+  }
+
+ protected:
+  static constexpr size_t MAX_BUFFERED = 2048;
+  std::vector<uint8_t> buf_;
+  uint32_t dropped_{0};
+};
+
 }  // namespace eg4_modbus
 }  // namespace esphome

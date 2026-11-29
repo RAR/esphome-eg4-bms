@@ -23,6 +23,14 @@ enum EG4ModbusMode : uint8_t {
   EG4_MODBUS_MODE_PASSIVE = 1,
 };
 
+enum EG4ModbusFraming : uint8_t {
+  // Modbus RTU: a UART, or a transparent TCP-to-RS485 gateway via tcp_uart.
+  EG4_MODBUS_FRAMING_RTU = 0,
+  // Modbus TCP (MBAP header, no CRC): a gateway that converts to RTU on the bus,
+  // reached through tcp_uart. Active mode only.
+  EG4_MODBUS_FRAMING_MODBUS_TCP = 1,
+};
+
 struct ModbusRequest {
   uint8_t address;
   uint8_t function;
@@ -46,13 +54,18 @@ class EG4Modbus : public uart::UARTDevice, public Component {
   void set_flow_control_pin(GPIOPin *flow_control_pin) { this->flow_control_pin_ = flow_control_pin; }
   void set_turnaround_time(uint32_t turnaround_time) { this->turnaround_time_ = turnaround_time; }
   void set_mode(EG4ModbusMode mode) { this->mode_ = mode; }
+  void set_framing(EG4ModbusFraming framing) { this->framing_ = framing; }
+  void set_response_timeout(uint32_t response_timeout) { this->response_timeout_ = response_timeout; }
   bool is_passive() const { return this->mode_ == EG4_MODBUS_MODE_PASSIVE; }
 
  protected:
   GPIOPin *flow_control_pin_{nullptr};
   EG4ModbusMode mode_{EG4_MODBUS_MODE_ACTIVE};
+  EG4ModbusFraming framing_{EG4_MODBUS_FRAMING_RTU};
+  uint32_t response_timeout_{1000};
 
   bool parse_modbus_byte_(uint8_t byte);
+  void read_modbus_tcp_();
   void send_next_request_();
   void loop_passive_();
   void handle_passive_frame_(const Frame &frame);
@@ -72,6 +85,11 @@ class EG4Modbus : public uart::UARTDevice, public Component {
   // Request each address was last asked for (active: sent by us; passive: seen
   // from the bus master), used to give responses their start register.
   RequestTracker requests_;
+
+  // Modbus TCP framing only.
+  MbapSplitter mbap_;
+  uint16_t transaction_id_{0};
+  uint32_t reported_mbap_dropped_{0};
 
   // Passive mode only.
   FrameSplitter splitter_;

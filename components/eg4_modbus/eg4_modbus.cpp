@@ -23,8 +23,11 @@ std::string format_frame(const uint8_t *data, size_t length) {
   return out;
 }
 
-static const uint16_t EG4_MODBUS_RESPONSE_TIMEOUT = 1000;
 static const uint16_t EG4_MODBUS_MIN_MSG_LEN = 5;
+// Requests waiting to go out. Polls are queued every update whether or not the
+// bus answers; over a dead TCP link each one waits out response_timeout, so
+// without a cap the queue would grow for as long as the link stays down.
+static const size_t MAX_QUEUED_REQUESTS = 32;
 
 // Passive mode: once no byte has arrived for this long, a partial frame at the
 // head of the buffer can never complete and is abandoned so the splitter can
@@ -64,19 +67,23 @@ void EG4Modbus::loop() {
   const uint32_t now = millis();
 
   // Read incoming bytes
-  while (this->available()) {
-    uint8_t byte;
-    this->read_byte(&byte);
-    if (this->parse_modbus_byte_(byte)) {
-      this->last_modbus_byte_ = now;
-    } else {
-      this->rx_buffer_.clear();
+  if (this->framing_ == EG4_MODBUS_FRAMING_MODBUS_TCP) {
+    this->read_modbus_tcp_();
+  } else {
+    while (this->available()) {
+      uint8_t byte;
+      this->read_byte(&byte);
+      if (this->parse_modbus_byte_(byte)) {
+        this->last_modbus_byte_ = now;
+      } else {
+        this->rx_buffer_.clear();
+      }
     }
   }
 
   // Check for timeout on current response
   if (this->waiting_for_response_ && !this->rx_buffer_.empty() &&
-      (now - this->last_modbus_byte_ > EG4_MODBUS_RESPONSE_TIMEOUT)) {
+      (now - this->last_modbus_byte_ > this->response_timeout_)) {
     ESP_LOGW(TAG, "Modbus response timeout (address 0x%02X, register 0x%04X)", this->current_.address,
              this->current_.start_register);
     this->rx_buffer_.clear();
@@ -86,16 +93,60 @@ void EG4Modbus::loop() {
 
   // Check for complete timeout (no response at all)
   if (this->waiting_for_response_ && this->rx_buffer_.empty() &&
-      (now - this->last_send_ > EG4_MODBUS_RESPONSE_TIMEOUT)) {
+      (now - this->last_send_ > this->response_timeout_)) {
     ESP_LOGW(TAG, "No response received (address 0x%02X, register 0x%04X)", this->current_.address,
              this->current_.start_register);
     this->waiting_for_response_ = false;
     this->last_reply_ = now;
+    // A partial reply can never complete now; its transaction id is stale too.
+    this->mbap_.clear();
   }
 
   // Send next request if not waiting for a response
   if (!this->waiting_for_response_) {
     this->send_next_request_();
+  }
+}
+
+// Modbus TCP: each complete reply is checked against the request in flight by
+// its transaction id, then fed to the RTU parser as the frame the bus carried,
+// so every bus rule (and the tracker) applies unchanged.
+void EG4Modbus::read_modbus_tcp_() {
+  uint8_t chunk[64];
+  while (this->available() > 0) {
+    const size_t n = std::min<size_t>(static_cast<size_t>(this->available()), sizeof(chunk));
+    if (!this->read_array(chunk, n))
+      break;
+    this->mbap_.push(chunk, n);
+  }
+
+  uint16_t transaction_id;
+  std::vector<uint8_t> rtu;
+  while (this->mbap_.next(&transaction_id, rtu)) {
+    if (!this->waiting_for_response_ || transaction_id != this->transaction_id_) {
+      ESP_LOGD(TAG, "Modbus TCP reply with transaction %u does not answer the request in flight (%u) - dropped",
+               (unsigned) transaction_id, (unsigned) this->transaction_id_);
+      continue;
+    }
+    this->rx_buffer_.clear();
+    for (uint8_t byte : rtu) {
+      if (!this->parse_modbus_byte_(byte)) {
+        this->rx_buffer_.clear();
+        break;
+      }
+    }
+    if (!this->rx_buffer_.empty()) {
+      // The PDU's own byte count disagreed with the MBAP length.
+      ESP_LOGW(TAG, "Malformed Modbus TCP reply from 0x%02X - dropped", rtu[0]);
+      this->rx_buffer_.clear();
+    }
+    this->last_modbus_byte_ = millis();
+  }
+
+  const uint32_t dropped = this->mbap_.dropped_bytes();
+  if (dropped != this->reported_mbap_dropped_) {
+    ESP_LOGD(TAG, "Modbus TCP resync: skipped %u byte(s)", (unsigned) (dropped - this->reported_mbap_dropped_));
+    this->reported_mbap_dropped_ = dropped;
   }
 }
 
@@ -167,9 +218,11 @@ void EG4Modbus::dispatch_(uint8_t address, uint8_t function, uint16_t start_regi
 void EG4Modbus::dump_config() {
   ESP_LOGCONFIG(TAG, "EG4 Modbus:");
   ESP_LOGCONFIG(TAG, "  Mode: %s", this->is_passive() ? "passive (listen only, never transmits)" : "active");
+  ESP_LOGCONFIG(TAG, "  Framing: %s", this->framing_ == EG4_MODBUS_FRAMING_MODBUS_TCP ? "Modbus TCP" : "RTU");
   ESP_LOGCONFIG(TAG, "  Flow control pin: %s", YESNO(this->flow_control_pin_ != nullptr));
   if (!this->is_passive()) {
     ESP_LOGCONFIG(TAG, "  Turnaround time: %u ms", (unsigned) this->turnaround_time_);
+    ESP_LOGCONFIG(TAG, "  Response timeout: %u ms", (unsigned) this->response_timeout_);
   }
 }
 
@@ -178,6 +231,12 @@ float EG4Modbus::get_setup_priority() const { return setup_priority::DATA; }
 void EG4Modbus::send(uint8_t address, uint8_t function, uint16_t start_register, uint16_t num_registers) {
   if (this->is_passive()) {
     ESP_LOGV(TAG, "Passive mode - not sending request for address 0x%02X", address);
+    return;
+  }
+
+  if (this->request_queue_.size() >= MAX_QUEUED_REQUESTS) {
+    ESP_LOGW(TAG, "Request queue full (%u) - dropping the request for address 0x%02X, register 0x%04X",
+             (unsigned) MAX_QUEUED_REQUESTS, address, start_register);
     return;
   }
 
@@ -224,7 +283,14 @@ void EG4Modbus::send_next_request_() {
     this->flow_control_pin_->digital_write(true);
   }
 
-  this->write_array(frame, 8);
+  if (this->framing_ == EG4_MODBUS_FRAMING_MODBUS_TCP) {
+    uint8_t wrapped[MBAP_HEADER_SIZE - 1 + 6];
+    this->transaction_id_++;
+    const size_t n = mbap_wrap(this->transaction_id_, frame, 6, wrapped);
+    this->write_array(wrapped, n);
+  } else {
+    this->write_array(frame, 8);
+  }
   this->flush();
 
   if (this->flow_control_pin_ != nullptr) {

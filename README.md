@@ -120,6 +120,7 @@ See the example configurations in this repository:
 - [esp8266-example.yaml](esp8266-example.yaml) - Minimal configuration for ESP8266
 - [atoms3-link-passive-example.yaml](atoms3-link-passive-example.yaml) - Passive monitor of the pack-to-pack link (see below)
 - [waveshare-relay-link-master-example.yaml](waveshare-relay-link-master-example.yaml) - The ESP as master of the pack-to-pack link (see below)
+- [tcp-gateway-link-master-example.yaml](tcp-gateway-link-master-example.yaml) - Packs read through a TCP-to-RS485 gateway (see [Over TCP](#over-tcp))
 
 ### Passive Link Mode
 
@@ -232,7 +233,41 @@ Notes from the bus:
 > Wire with the packs off, or with great care, and never send anything but
 > FC03 reads on this bus.
 
-## Configuration Variables
+### Over TCP
+
+The hub can reach the bus through a TCP-to-RS485 gateway instead of a local
+transceiver. ESPHome's `tcp_uart` component (ESPHome 2026.11 or newer) is a TCP
+client that looks like a UART; point `eg4_modbus` at it and pick the framing
+the gateway speaks:
+
+```yaml
+tcp_uart:
+  - id: gateway
+    host: 192.168.1.50
+    port: 502
+
+eg4_modbus:
+  id: link0
+  uart_id: gateway
+  framing: modbus_tcp   # or rtu
+  response_timeout: 3s
+```
+
+- `framing: modbus_tcp` - the gateway speaks Modbus TCP (MBAP) on the network
+  and RTU on the bus. Each request carries a transaction id and the reply must
+  echo it, so a stale reply is never taken for the current one. A gateway like
+  this queues requests from all its clients, so the ESP can share the bus with
+  the gateway's own polling. Passive mode is not possible this way: such a
+  gateway only returns replies to its clients' own requests.
+- `framing: rtu` - a transparent (raw) gateway: the same bytes as on the wire.
+  Active and passive mode both work; in active mode the ESP must be the only
+  master on the bus.
+- A gateway exception (for example `0x0B`, the target did not answer) counts
+  like no response: neither data block is refreshed.
+- `response_timeout` defaults to 1 s. Behind a gateway that queues requests,
+  3 s is safer.
+- The ESP never sends anything but FC03 reads, over TCP as over a UART.
+
 
 ### `eg4_modbus`
 
@@ -242,6 +277,8 @@ Notes from the bus:
 | `uart_id` | **Required** | - | ID of the UART component |
 | `flow_control_pin` | Optional | - | GPIO pin for RS485 flow control (DE/RE); held low (receive) in passive mode |
 | `mode` | Optional | `active` | `active` polls the devices; `passive` only listens to another master (see [Passive Link Mode](#passive-link-mode)) |
+| `framing` | Optional | `rtu` | `rtu` for a UART or a transparent TCP gateway; `modbus_tcp` for a Modbus TCP gateway through `tcp_uart` (active mode only; see [Over TCP](#over-tcp)) |
+| `response_timeout` | Optional | `1s` | How long to wait for a reply (100 ms to 10 s). Raise it behind a gateway that queues requests |
 | `turnaround_time` | Optional | `50ms` | Active mode: quiet time on the bus after a reply (or a timeout) before the next request. EG4 packs often miss a request that starts within a few ms of another pack's reply |
 
 ### `eg4_bms`
@@ -519,8 +556,14 @@ This project is licensed under the Apache License 2.0 - see the LICENSE file for
   block layout (including the link master's `0x00` x45) is understood
 - Devices now receive `on_modbus_block(address, function, start_register,
   data, len)` instead of `on_modbus_data(frame)`
+- Over TCP: `eg4_modbus` works over ESPHome's `tcp_uart` (2026.11+), with
+  `framing: rtu` for transparent gateways or `framing: modbus_tcp` (MBAP, with
+  transaction ids) for Modbus TCP gateways. New options `framing` and
+  `response_timeout`; `tcp-gateway-link-master-example.yaml`
+- The request queue is capped at 32, so polls queued while a link is down
+  cannot grow without bound
 - Host-side tests in `tests/` (`make -C tests`): frame splitter, a Z02T03 and a
-  Z02T13 link capture, and the T13 register rules
+  Z02T13 link capture, the T13 register rules, and Modbus TCP framing
 
 **Register map corrections** (official EG4-LL protocol V01.06 + link capture)
 - **Breaking:** `full_capacity` now reads the 32-bit full charge capacity at

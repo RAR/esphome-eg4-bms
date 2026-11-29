@@ -13,7 +13,9 @@
 #include "../components/eg4_bms/eg4_bms_registers.h"
 
 #include <cstdio>
+#include <algorithm>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <map>
 #include <sstream>
@@ -332,6 +334,91 @@ static void test_other_frames() {
   CHECK(s.dropped_bytes() == 0);
 }
 
+// Modbus TCP: requests are wrapped in an MBAP header, and each reply comes
+// back as exactly the RTU frame the bus carried (address, PDU, CRC).
+static void test_mbap(const std::vector<uint8_t> &t13_stream) {
+  // Request: pack 2, FC03 0x0000 x40, transaction 0x1234.
+  uint8_t rtu_req[6] = {0x02, 0x03, 0x00, 0x00, 0x00, 0x28};
+  uint8_t wrapped[12];
+  CHECK(mbap_wrap(0x1234, rtu_req, 6, wrapped) == 12);
+  const uint8_t want[12] = {0x12, 0x34, 0x00, 0x00, 0x00, 0x06, 0x02, 0x03, 0x00, 0x00, 0x00, 0x28};
+  CHECK(std::memcmp(wrapped, want, 12) == 0);
+
+  // Real replies from the T13 capture, as a gateway would send them.
+  // Fed in small pieces, as the splitter's buffer is bounded.
+  FrameSplitter split;
+  std::vector<std::vector<uint8_t>> replies;
+  Frame f;
+  for (size_t pos = 0; pos < t13_stream.size(); pos += 32) {
+    split.push(t13_stream.data() + pos, std::min<size_t>(32, t13_stream.size() - pos));
+    while (split.next(f, false)) {
+      if (f.type == FrameType::READ_RESPONSE)
+        replies.emplace_back(f.raw, f.raw + f.raw_len);
+    }
+  }
+  while (split.next(f, true)) {
+    if (f.type == FrameType::READ_RESPONSE)
+      replies.emplace_back(f.raw, f.raw + f.raw_len);
+  }
+  CHECK(replies.size() == 30);
+
+  std::vector<uint8_t> tcp_stream = {0x00, 0x07, 0x99};  // junk first: must resync
+  for (size_t i = 0; i < replies.size(); i++) {
+    const auto &r = replies[i];
+    const size_t pdu_and_unit = r.size() - 2;  // drop the CRC
+    tcp_stream.push_back(i >> 8);
+    tcp_stream.push_back(i & 0xFF);
+    tcp_stream.push_back(0);
+    tcp_stream.push_back(0);
+    tcp_stream.push_back(pdu_and_unit >> 8);
+    tcp_stream.push_back(pdu_and_unit & 0xFF);
+    tcp_stream.insert(tcp_stream.end(), r.begin(), r.end() - 2);
+  }
+  // A gateway exception (0x0B, target did not answer) for pack 5.
+  const uint8_t gw_exc[9] = {0x00, 0x99, 0x00, 0x00, 0x00, 0x03, 0x05, 0x83, 0x0B};
+  tcp_stream.insert(tcp_stream.end(), gw_exc, gw_exc + 9);
+
+  MbapSplitter m;
+  size_t pos = 0, chunk = 1, got = 0;
+  bool exception_seen = false;
+  uint16_t tid;
+  std::vector<uint8_t> rtu;
+  while (pos < tcp_stream.size()) {
+    const size_t n = std::min(chunk, tcp_stream.size() - pos);
+    m.push(tcp_stream.data() + pos, n);
+    pos += n;
+    chunk = chunk % 37 + 1;  // uneven TCP segments
+    while (m.next(&tid, rtu)) {
+      if (got < replies.size()) {
+        CHECK(tid == got);
+        CHECK(rtu == replies[got]);  // byte for byte, CRC included
+        got++;
+      } else {
+        CHECK(tid == 0x99);
+        CHECK(rtu.size() == 5 && rtu[0] == 0x05 && rtu[1] == 0x83 && rtu[2] == 0x0B);
+        CHECK(modbus_crc_ok(rtu.data(), rtu.size()));
+        exception_seen = true;
+      }
+    }
+  }
+  CHECK(got == replies.size());
+  CHECK(exception_seen);
+  CHECK(m.dropped_bytes() == 3);
+  CHECK(m.buffered() == 0);
+  std::printf("mbap: %zu replies + 1 gateway exception rebuilt as RTU, %u junk bytes skipped\n", got,
+              (unsigned) m.dropped_bytes());
+
+  // A stream that never lines up stays bounded.
+  MbapSplitter junk;
+  for (int i = 0; i < 5000; i++) {
+    const uint8_t b[4] = {0x00, 0x01, 0x00, 0x00};  // protocol 0, length runs off
+    junk.push(b, 4);
+    while (junk.next(&tid, rtu)) {
+    }
+    CHECK(junk.buffered() <= 2048 + 4);
+  }
+}
+
 static void test_bounded() {
   FrameSplitter s(512);
   // A stream of a plausible-looking header byte pattern that never completes.
@@ -355,6 +442,7 @@ int main(int argc, char **argv) {
     size_t t13_lines = 0;
     const std::vector<uint8_t> t13 = load_capture(argv[2], &t13_lines);
     test_t13_capture(t13, t13_lines);
+    test_mbap(t13);
   }
   test_t13_text();
   test_resync(stream);
