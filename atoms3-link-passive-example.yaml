@@ -27,7 +27,7 @@ esphome:
   min_version: 2024.6.0
   project:
     name: "rar.esphome-eg4-bms"
-    version: 1.0.0
+    version: 1.2.0
 
 esp32:
   board: esp32-s3-devkitc-1

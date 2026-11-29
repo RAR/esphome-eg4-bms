@@ -1,6 +1,6 @@
 # ESPHome EG4 BMS Component
 
-ESPHome component to monitor EG4 Battery Management Systems (EG4 BMS) via RS485/Modbus RTU.
+ESPHome component to monitor EG4 Battery Management Systems (EG4 BMS) via RS485/Modbus RTU, locally or through a TCP-to-RS485 gateway.
 
 This is a native C++ implementation that communicates directly with the EG4 BMS using the Modbus RTU protocol, providing better stability and lower resource usage compared to using the built-in ESPHome Modbus controller.
 
@@ -17,13 +17,15 @@ This is a native C++ implementation that communicates directly with the EG4 BMS 
 - **Individual cell voltages** - Monitor all 16 cells independently
 - **Status reporting** - Real-time status, warnings, protection, and errors
 - **Multi-BMS support** - Connect multiple BMSes on the same RS485 bus
+- **Paralleling (link) bus** - Read every pack over one cable on the packs' paralleling ports: listen alongside a pack master ([passive mode](#passive-link-mode)) or be the master yourself ([link master](#link-master-mode))
+- **Over TCP** - Reach the bus through a TCP-to-RS485 gateway, raw RTU or Modbus TCP ([Over TCP](#over-tcp))
 - **Low resource usage** - Efficient C++ implementation
 - **Home Assistant integration** - Automatic device discovery and configuration
 
 ## Hardware Requirements
 
 - ESP32 or ESP8266 board
-- RS485 to TTL converter module (e.g., MAX485, SP3485)
+- RS485 to TTL converter module (e.g., MAX485, SP3485), or a TCP-to-RS485 gateway (with ESPHome 2026.11 or newer)
 - EG4 BMS with RS485 port
 
 ## Wiring Diagram
@@ -534,7 +536,7 @@ This project is licensed under the Apache License 2.0 - see the LICENSE file for
 
 ## Changelog
 
-### v1.2.0 (unreleased)
+### v1.2.0 (2026-11-28)
 
 **Changes**
 - Add `mode: passive` to `eg4_modbus`: listen-only decoding of the EG4-LL
