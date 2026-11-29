@@ -5,6 +5,9 @@
 #include "esphome/components/sensor/sensor.h"
 #include "esphome/components/text_sensor/text_sensor.h"
 #include "esphome/components/eg4_modbus/eg4_modbus.h"
+#include "eg4_bms_registers.h"
+
+#include <bitset>
 
 namespace esphome {
 namespace eg4_bms {
@@ -16,6 +19,7 @@ class EG4Bms : public PollingComponent, public eg4_modbus::EG4ModbusDevice {
     online_status_binary_sensor_ = online_status;
   }
   void set_heating_binary_sensor(binary_sensor::BinarySensor *heating) { heating_binary_sensor_ = heating; }
+  void set_balancing_binary_sensor(binary_sensor::BinarySensor *balancing) { balancing_binary_sensor_ = balancing; }
   void set_charging_binary_sensor(binary_sensor::BinarySensor *charging) { charging_binary_sensor_ = charging; }
   void set_discharging_binary_sensor(binary_sensor::BinarySensor *discharging) {
     discharging_binary_sensor_ = discharging;
@@ -62,6 +66,9 @@ class EG4Bms : public PollingComponent, public eg4_modbus::EG4ModbusDevice {
     remaining_capacity_sensor_ = remaining_capacity;
   }
   void set_full_capacity_sensor(sensor::Sensor *full_capacity) { full_capacity_sensor_ = full_capacity; }
+  void set_designed_capacity_sensor(sensor::Sensor *designed_capacity) {
+    designed_capacity_sensor_ = designed_capacity;
+  }
 
   // State sensors
   void set_state_of_charge_sensor(sensor::Sensor *soc) { state_of_charge_sensor_ = soc; }
@@ -70,6 +77,9 @@ class EG4Bms : public PollingComponent, public eg4_modbus::EG4ModbusDevice {
   void set_max_charge_current_sensor(sensor::Sensor *max_charge_current) {
     max_charge_current_sensor_ = max_charge_current;
   }
+  void set_max_discharge_current_sensor(sensor::Sensor *max_discharge_current) {
+    max_discharge_current_sensor_ = max_discharge_current;
+  }
   void set_cell_count_sensor(sensor::Sensor *cell_count) { cell_count_sensor_ = cell_count; }
 
   // Diagnostics
@@ -77,6 +87,9 @@ class EG4Bms : public PollingComponent, public eg4_modbus::EG4ModbusDevice {
     rejected_frame_count_sensor_ = rejected_frame_count;
   }
   void set_max_no_response_count(uint8_t count) { max_no_response_count_ = count; }
+  // Active mode: read 0x00-0x2C in one request (as the link master does)
+  // instead of two smaller ones. Needed for registers 0x27-0x2C.
+  void set_single_block_poll(bool single) { single_block_poll_ = single; }
 
   // Bitmask sensors
   void set_errors_bitmask_sensor(sensor::Sensor *errors_bitmask) { errors_bitmask_sensor_ = errors_bitmask; }
@@ -85,6 +98,9 @@ class EG4Bms : public PollingComponent, public eg4_modbus::EG4ModbusDevice {
   }
   void set_protection_bitmask_sensor(sensor::Sensor *protection_bitmask) {
     protection_bitmask_sensor_ = protection_bitmask;
+  }
+  void set_balancing_bitmask_sensor(sensor::Sensor *balancing_bitmask) {
+    balancing_bitmask_sensor_ = balancing_bitmask;
   }
 
   // Text sensors
@@ -96,7 +112,8 @@ class EG4Bms : public PollingComponent, public eg4_modbus::EG4ModbusDevice {
   void set_firmware_version_text_sensor(text_sensor::TextSensor *firmware) { firmware_text_sensor_ = firmware; }
   void set_serial_number_text_sensor(text_sensor::TextSensor *serial) { serial_number_text_sensor_ = serial; }
 
-  void on_modbus_data(const std::vector<uint8_t> &data) override;
+  void on_modbus_block(uint8_t address, uint8_t function, uint16_t start_register, const uint8_t *data,
+                       size_t len) override;
 
   void dump_config() override;
   void update() override;
@@ -106,6 +123,7 @@ class EG4Bms : public PollingComponent, public eg4_modbus::EG4ModbusDevice {
   // Binary sensors
   binary_sensor::BinarySensor *online_status_binary_sensor_{nullptr};
   binary_sensor::BinarySensor *heating_binary_sensor_{nullptr};
+  binary_sensor::BinarySensor *balancing_binary_sensor_{nullptr};
   binary_sensor::BinarySensor *charging_binary_sensor_{nullptr};
   binary_sensor::BinarySensor *discharging_binary_sensor_{nullptr};
 
@@ -132,12 +150,14 @@ class EG4Bms : public PollingComponent, public eg4_modbus::EG4ModbusDevice {
   // Capacity sensors
   sensor::Sensor *remaining_capacity_sensor_{nullptr};
   sensor::Sensor *full_capacity_sensor_{nullptr};
+  sensor::Sensor *designed_capacity_sensor_{nullptr};
 
   // State sensors
   sensor::Sensor *state_of_charge_sensor_{nullptr};
   sensor::Sensor *state_of_health_sensor_{nullptr};
   sensor::Sensor *cycle_count_sensor_{nullptr};
   sensor::Sensor *max_charge_current_sensor_{nullptr};
+  sensor::Sensor *max_discharge_current_sensor_{nullptr};
   sensor::Sensor *cell_count_sensor_{nullptr};
 
   // Diagnostics
@@ -147,6 +167,7 @@ class EG4Bms : public PollingComponent, public eg4_modbus::EG4ModbusDevice {
   sensor::Sensor *errors_bitmask_sensor_{nullptr};
   sensor::Sensor *warnings_bitmask_sensor_{nullptr};
   sensor::Sensor *protection_bitmask_sensor_{nullptr};
+  sensor::Sensor *balancing_bitmask_sensor_{nullptr};
 
   // Text sensors
   text_sensor::TextSensor *status_text_sensor_{nullptr};
@@ -165,11 +186,28 @@ class EG4Bms : public PollingComponent, public eg4_modbus::EG4ModbusDevice {
     sensor::Sensor *temperature_sensor_{nullptr};
   } temperatures_[6];
 
+  // Local image of registers 0x00-0x7F. Accepted blocks are written here and
+  // the registers they covered are marked pending; publish_pending_() then
+  // decodes every sensor whose registers are all pending, so any block layout
+  // that covers a sensor's registers decodes it (active mode's five small
+  // blocks as well as the link master's single 0x00 block).
+  static const uint16_t REGISTER_IMAGE_SIZE = 0x80;
+  uint16_t registers_[REGISTER_IMAGE_SIZE]{};
+  std::bitset<REGISTER_IMAGE_SIZE> pending_;
+  bool cell_count_register_seen_{false};
+
+  // Passive mode: when a valid block for this device was last seen on the bus.
+  // Per data block, like the active-mode tracker.
+  bool seen_[2]{false, false};
+  uint32_t last_seen_ms_[2]{0, 0};
+
+  bool single_block_poll_{false};
   uint8_t request_step_{0};
   uint8_t text_request_step_{0};
-  // Per data block (0: electrical/cells, 1: capacity/SOC): that block's polls
-  // since it last came back valid, and whether its sensors were cleared for it.
-  // Both start stale, so the BMS is only online once each block has been read.
+  // Per data block (0: electrical/cells 0x00-0x11, 1: capacity/SOC 0x12-0x26):
+  // that block's polls since it last came back valid, and whether its sensors
+  // were cleared for it. Both start stale, so the BMS is only online once each
+  // block has been read.
   uint8_t no_response_count_[2]{0, 0};
   bool block_stale_[2]{true, true};
   uint8_t max_no_response_count_{5};
@@ -180,15 +218,24 @@ class EG4Bms : public PollingComponent, public eg4_modbus::EG4ModbusDevice {
   void publish_state_(sensor::Sensor *sensor, float value);
   void publish_state_(text_sensor::TextSensor *text_sensor, const std::string &state);
   
-  // Returns the data block (0 or 1) that was published, or -1 for a text block
-  // or a block rejected as implausible, which must not mark the BMS online.
-  int on_status_data_(const std::vector<uint8_t> &data);
+  // Returns false when the block was rejected as implausible, in which case it
+  // must not be stored or published and must not count as the BMS being online.
+  bool validate_block_(uint16_t start_register, const uint8_t *data, size_t len);
+  void store_block_(uint16_t start_register, const uint8_t *data, size_t len);
+  void publish_pending_();
+  void update_passive_();
 
-  void reject_block_(const std::vector<uint8_t> &data, const char *reason);
+  void reject_block_(const uint8_t *data, size_t len, const char *reason);
 
+  // Active mode: called as a block is requested. Each block is tracked on its
+  // own, so one block that keeps failing takes the BMS offline even while the
+  // other answers.
   void poll_block_(uint8_t block);
   void block_valid_(uint8_t block);
+  // A stale block's last values must not be taken for current ones, so its
+  // sensors go to NaN (unknown) until the block is read again.
   void clear_block_(uint8_t block);
+  void mark_stale_(uint8_t block);
   void publish_online_status_();
   
   std::string extract_ascii_string_(const uint8_t *data, size_t length);

@@ -66,18 +66,21 @@ CONF_MAX_TEMPERATURE = "max_temperature"
 # Capacity sensors
 CONF_REMAINING_CAPACITY = "remaining_capacity"
 CONF_FULL_CAPACITY = "full_capacity"
+CONF_DESIGNED_CAPACITY = "designed_capacity"
 
 # State sensors
 CONF_STATE_OF_CHARGE = "state_of_charge"
 CONF_STATE_OF_HEALTH = "state_of_health"
 CONF_CYCLE_COUNT = "cycle_count"
 CONF_MAX_CHARGE_CURRENT = "max_charge_current"
+CONF_MAX_DISCHARGE_CURRENT = "max_discharge_current"
 CONF_CELL_COUNT = "cell_count"
 
 # Bitmask sensors
 CONF_ERRORS_BITMASK = "errors_bitmask"
 CONF_WARNINGS_BITMASK = "warnings_bitmask"
 CONF_PROTECTION_BITMASK = "protection_bitmask"
+CONF_BALANCING_BITMASK = "balancing_bitmask"
 
 # Diagnostic sensors
 CONF_REJECTED_FRAME_COUNT = "rejected_frame_count"
@@ -183,6 +186,11 @@ CONFIG_SCHEMA = EG4_BMS_COMPONENT_SCHEMA.extend(
             accuracy_decimals=1,
             state_class=STATE_CLASS_MEASUREMENT,
         ),
+        cv.Optional(CONF_DESIGNED_CAPACITY): sensor.sensor_schema(
+            unit_of_measurement=UNIT_AMPERE_HOURS,
+            accuracy_decimals=1,
+            entity_category=ENTITY_CATEGORY_DIAGNOSTIC,
+        ),
         # State sensors
         cv.Optional(CONF_STATE_OF_CHARGE): sensor.sensor_schema(
             unit_of_measurement=UNIT_PERCENT,
@@ -207,7 +215,16 @@ CONFIG_SCHEMA = EG4_BMS_COMPONENT_SCHEMA.extend(
             device_class=DEVICE_CLASS_CURRENT,
             state_class=STATE_CLASS_MEASUREMENT,
         ),
+        cv.Optional(CONF_MAX_DISCHARGE_CURRENT): sensor.sensor_schema(
+            unit_of_measurement=UNIT_AMPERE,
+            accuracy_decimals=0,
+            device_class=DEVICE_CLASS_CURRENT,
+            state_class=STATE_CLASS_MEASUREMENT,
+        ),
         cv.Optional(CONF_CELL_COUNT): sensor.sensor_schema(
+            accuracy_decimals=0,
+        ),
+        cv.Optional(CONF_BALANCING_BITMASK): sensor.sensor_schema(
             accuracy_decimals=0,
         ),
         # Bitmask sensors
@@ -320,6 +337,10 @@ async def to_code(config):
     if CONF_FULL_CAPACITY in config:
         sens = await sensor.new_sensor(config[CONF_FULL_CAPACITY])
         cg.add(hub.set_full_capacity_sensor(sens))
+
+    if CONF_DESIGNED_CAPACITY in config:
+        sens = await sensor.new_sensor(config[CONF_DESIGNED_CAPACITY])
+        cg.add(hub.set_designed_capacity_sensor(sens))
     
     # State sensors
     if CONF_STATE_OF_CHARGE in config:
@@ -338,9 +359,17 @@ async def to_code(config):
         sens = await sensor.new_sensor(config[CONF_MAX_CHARGE_CURRENT])
         cg.add(hub.set_max_charge_current_sensor(sens))
     
+    if CONF_MAX_DISCHARGE_CURRENT in config:
+        sens = await sensor.new_sensor(config[CONF_MAX_DISCHARGE_CURRENT])
+        cg.add(hub.set_max_discharge_current_sensor(sens))
+
     if CONF_CELL_COUNT in config:
         sens = await sensor.new_sensor(config[CONF_CELL_COUNT])
         cg.add(hub.set_cell_count_sensor(sens))
+
+    if CONF_BALANCING_BITMASK in config:
+        sens = await sensor.new_sensor(config[CONF_BALANCING_BITMASK])
+        cg.add(hub.set_balancing_bitmask_sensor(sens))
     
     # Bitmask sensors
     if CONF_ERRORS_BITMASK in config:
